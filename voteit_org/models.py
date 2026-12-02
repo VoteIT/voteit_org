@@ -99,10 +99,6 @@ class Membership(OrganisationContext):
         verbose_name="Membership Type",
         on_delete=models.RESTRICT,
     )
-    paid: bool = models.BooleanField(
-        verbose_name="Paid?",
-        default=False,
-    )
     text: str = models.TextField(
         verbose_name="Comments",
         default="",
@@ -126,6 +122,11 @@ class Membership(OrganisationContext):
 
 
 class MembershipType(models.Model):
+    SMALL = "small"
+    MEDIUM = "medium"
+    LARGE = "large"
+    TIER_CHOICES = [(SMALL, "Small"), (MEDIUM, "Medium"), (LARGE, "Large")]
+
     title: str = models.CharField(
         verbose_name="Title",
         max_length=100,
@@ -142,6 +143,14 @@ class MembershipType(models.Model):
     active: bool = models.BooleanField(
         verbose_name="Is this type active?",
         default=True,
+    )
+    tier: str | None = models.CharField(
+        verbose_name="Size tier",
+        help_text="Matched against the tier the usage report suggests.",
+        max_length=6,
+        choices=TIER_CHOICES,
+        null=True,
+        blank=True,
     )
 
     def __str__(self):

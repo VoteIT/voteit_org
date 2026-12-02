@@ -3,8 +3,11 @@ from __future__ import annotations
 import csv
 
 from django.contrib import admin
-from django.contrib import messages
+from django.core.exceptions import PermissionDenied
 from django.http import HttpResponse
+from django.template.response import TemplateResponse
+from django.urls import path
+from django.utils import timezone
 
 from voteit.organisation.models import Organisation
 from voteit.organisation.admin import OrganisationAdmin as BaseOrganisationAdmin
@@ -12,6 +15,13 @@ from voteit.organisation.admin import OrganisationAdmin as BaseOrganisationAdmin
 from voteit_org.models import ContactInfo
 from voteit_org.models import Membership
 from voteit_org.models import MembershipType
+from voteit_org.usage import CRITERIA
+from voteit_org.usage import CRITERIA_LABELS
+from voteit_org.usage import MeetingUsage
+from voteit_org.usage import OrgUsage
+from voteit_org.usage import meeting_report
+from voteit_org.usage import write_csv
+from voteit_org.usage import year_report
 
 
 @admin.register(ContactInfo)
@@ -71,11 +81,9 @@ class MembershipAdmin(admin.ModelAdmin):
         "organisation",
         "year",
         "membership_type",
-        "paid",
     )
     list_filter = (
         "year",
-        "paid",
         "membership_type",
         "organisation__active",
     )
@@ -83,24 +91,50 @@ class MembershipAdmin(admin.ModelAdmin):
         "organisation__title",
         "text",
     )
-    actions = ["mark_as_paid"]
 
-    @admin.action(description="Mark as paid")
-    def mark_as_paid(self, request, queryset):
-        queryset = queryset.filter(paid=False)
-        changed = queryset.update(paid=True)
-        if changed:
-            self.message_user(
-                request,
-                f"Marked {changed} as paid",
-                messages.SUCCESS,
+    def get_urls(self):
+        return [
+            path(
+                "usage-report/",
+                self.admin_site.admin_view(self.usage_report_view),
+                name="voteit_org_membership_usage_report",
+            ),
+            *super().get_urls(),
+        ]
+
+    def usage_report_view(self, request):
+        if not self.has_view_permission(request):
+            raise PermissionDenied
+        year = timezone.now().year - 1
+        if (value := request.GET.get("year", "")).isdigit():
+            year = int(value)
+        export = request.GET.get("format")
+        if export == "meetings":
+            return _csv_response(
+                f"meeting_usage_{year}.csv", meeting_report(year), MeetingUsage
             )
-        else:
-            self.message_user(
-                request,
-                "Nothing to do, did you select unpaid entries?",
-                messages.WARNING,
-            )
+        rows = year_report(year)
+        if export == "csv":
+            return _csv_response(f"org_usage_{year}.csv", rows, OrgUsage)
+        context = {
+            **self.admin_site.each_context(request),
+            "opts": self.model._meta,
+            "title": f"Usage {year}",
+            "year": year,
+            "rows": rows,
+            "criteria": CRITERIA,
+            "criteria_labels": CRITERIA_LABELS,
+        }
+        return TemplateResponse(
+            request, "admin/voteit_org/membership/usage_report.html", context
+        )
+
+
+def _csv_response(filename: str, rows, row_type) -> HttpResponse:
+    response = HttpResponse(content_type="text/csv")
+    response["Content-Disposition"] = f'attachment; filename="{filename}"'
+    write_csv(rows, response, row_type)
+    return response
 
 
 @admin.register(MembershipType)
@@ -108,9 +142,10 @@ class MembershipTypeAdmin(admin.ModelAdmin):
     list_display = (
         "title",
         "price",
+        "tier",
         "active",
     )
-    list_filter = ("active",)
+    list_filter = ("active", "tier")
     search_fields = (
         "title",
         "description",
@@ -122,7 +157,6 @@ class MembershipInline(admin.TabularInline):
     fields = (
         "year",
         "membership_type",
-        "paid",
     )
     extra = 1
 
