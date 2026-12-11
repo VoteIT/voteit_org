@@ -24,6 +24,7 @@ from auditlog.models import LogEntry
 from django.contrib.auth import get_user_model
 from django.db import models
 from django.db.models import Q
+from django.db.models.functions import TruncDate
 
 from voteit.messaging.models import Connection
 from voteit.organisation.models import Organisation
@@ -281,16 +282,52 @@ def _active_users(year: int, org_ids: set[int] | None) -> dict[int, tuple[int, s
 
 
 def _online_time(year: int, org_ids: set[int] | None) -> dict[int, timedelta]:
-    return dict(
+    """
+    Summed from HistoryLog, and from connections on days without one: the job
+    may not have run yet, or not at all for older years. Days are UTC, as in the job.
+    """
+    start, end = year_range(year)
+    found = dict(
         HistoryLog.objects.filter(
             _org_filter(org_ids, "org_id"),
-            date__gte=date(year, 1, 1),
-            date__lt=date(year + 1, 1, 1),
+            date__gte=start.date(),
+            date__lt=end.date(),
         )
         .values("org_id")
         .annotate(total=models.Sum("online_duration"))
         .values_list("org_id", "total")
     )
+    # Same as the job: by last_action, the user's current organisation
+    connections = (
+        Connection.objects.filter(last_action__gte=start, last_action__lt=end)
+        .annotate(
+            org_id=models.Subquery(
+                get_user_model()
+                .objects.filter(pk=models.OuterRef("user_id"))
+                .values("organisation_id")[:1]
+            ),
+            day=TruncDate("last_action", tzinfo=UTC),
+        )
+        .filter(_org_filter(org_ids, "org_id"), org_id__isnull=False)
+        .exclude(
+            models.Exists(
+                HistoryLog.objects.filter(
+                    org_id=models.OuterRef("org_id"), date=models.OuterRef("day")
+                )
+            )
+        )
+        .values("org_id")
+        .annotate(
+            total=models.Sum(
+                models.F("last_action") - models.F("connected_at"),
+                output_field=models.DurationField(),
+            )
+        )
+        .values_list("org_id", "total")
+    )
+    for org_id, total in connections:
+        found[org_id] = found.get(org_id, timedelta()) + total
+    return found
 
 
 def year_report(

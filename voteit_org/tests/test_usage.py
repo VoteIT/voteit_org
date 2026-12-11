@@ -201,6 +201,22 @@ class ReportTests(TestCase):
         self.assertEqual(row.membership_type, "Mellan")
         self.assertIs(row.mismatch, False)
 
+    def test_online_time_from_connections_without_history_log(self):
+        def connect(day: datetime, hours: int):
+            Connection.objects.create(
+                user_id=self.users[3].pk,
+                connected_at=day,
+                last_action=day + timedelta(hours=hours),
+            )
+
+        # Covered by the HistoryLog row, not counted twice
+        connect(datetime(self.year, 2, 1, 8, tzinfo=UTC), 5)
+        # No job run that day
+        connect(datetime(self.year, 2, 2, 8, tzinfo=UTC), 12)
+        connect(datetime(self.year, 2, 3, 8, tzinfo=UTC), 24)
+        row = self.report()["Live org"]
+        self.assertEqual(row.online_days, 103.0)
+
     def test_archived_org(self):
         row = self.report()["Archived org"]
         self.assertEqual(row.largest_meeting, 600)
